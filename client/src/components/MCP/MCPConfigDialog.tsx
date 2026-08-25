@@ -44,7 +44,7 @@ export default function MCPConfigDialog({
   const hasFields = Object.keys(fieldsSchema).length > 0;
   const dialogTitle = hasFields
     ? localize('com_ui_configure_mcp_variables_for', { 0: serverName })
-    : `${serverName} MCP Server`;
+    : localize('com_ui_mcp_server_title', { 0: serverName });
 
   const fullTitle = useMemo(() => {
     if (!serverStatus) {

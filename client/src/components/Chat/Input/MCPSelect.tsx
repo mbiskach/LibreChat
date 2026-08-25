@@ -61,15 +61,23 @@ function MCPSelectContent() {
   }
 
   const configDialogProps = getConfigDialogProps();
+  /** An admin-configured interface.mcpServers.placeholder must stay visible in the hover;
+   *  the manager only exposes the resolved text, so a custom placeholder is one that
+   *  differs from the locale default. */
+  const connectorsTooltip =
+    placeholderText && placeholderText !== localize('com_ui_mcp_servers')
+      ? localize('com_ui_connectors_tooltip_custom', { 0: placeholderText })
+      : localize('com_ui_connectors_tooltip');
 
   return (
     <>
       <Ariakit.MenuProvider store={menuStore}>
         <TooltipAnchor
-          description={localize('com_ui_connectors_tooltip')}
+          description={connectorsTooltip}
           disabled={isOpen}
           render={
             <Ariakit.MenuButton
+              data-testid="mcp-select-button"
               className={cn(
                 'group relative inline-flex items-center justify-center gap-theme-compact',
                 'border border-border-medium text-sm font-medium transition-all',
