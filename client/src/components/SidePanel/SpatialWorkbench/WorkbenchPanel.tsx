@@ -14,10 +14,19 @@
  * three.js is imported dynamically so the chunk never loads unless the
  * panel is used.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
+import { useRecoilState } from 'recoil';
+import { ThemeContext, isDark } from '@librechat/client';
 import { useChatFormContext } from '~/Providers';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { sideChannelBase, sideChannelFetch } from './sideChannel';
+import {
+  VIEWPORT_PALETTES,
+  resolveViewportLook,
+  workbenchBackgroundState,
+} from './workbenchStore';
+import type { ViewportLook, ViewportPalette, WorkbenchBackgroundMode } from './workbenchStore';
 
 type PickEntry = {
   ref: string;
@@ -27,7 +36,9 @@ type PickEntry = {
 };
 
 const ACCENT = 0xb23a2f;
-const MENTION = 0xd99a2b; // refs the model cited in its latest reply
+// HOVER (feature under the cursor) and MENTION (refs the model cited in its
+// latest reply) colours are per viewport look - see VIEWPORT_PALETTES in
+// workbenchStore.ts; read them off ctx.current.palette.
 
 function entityDistance(THREE: any, p: any, e: any): number {
   if (e.type === 'face' && e.center) {
@@ -134,7 +145,6 @@ function entityOverlay(THREE: any, e: any, size: number, color: number = ACCENT)
 // alone would always favor the face the ray already lies on. Vertices and
 // edges compete in screen space; the face is the fallback (nearest by the
 // plane gap the ray hit).
-const HOVER = 0x38bdf8; // sky-400: distinct from ACCENT (pick) / MENTION (reply)
 const AUTO_TOL_PT_PX = 14;
 const AUTO_TOL_EDGE_PX = 9;
 // count-like dimensions the engine keeps integer (>=1): the number field
@@ -145,9 +155,13 @@ const INT_DIMS = new Set(['rings', 'segments', 'n_sides']);
 // overlay in the lower-left corner. Built once; its camera tracks the main
 // camera each frame, so it always reads "which way is world +X/+Y/+Z" - the
 // domain worlds are z-up, which is easy to lose after a few orbits.
-function makeAxisGizmo(THREE: any): { scene: any; cam: any } {
+function makeAxisGizmo(THREE: any, palette: ViewportPalette): { scene: any; cam: any } {
   const scene = new THREE.Scene();
-  scene.add(new THREE.AxesHelper(1));
+  const axes = new THREE.AxesHelper(1);
+  // the label colours double as the axis-line colours so both read on the
+  // current background (the default red/green/blue lines wash out on light)
+  axes.setColors(palette.axisLabels[0], palette.axisLabels[1], palette.axisLabels[2]);
+  scene.add(axes);
   const label = (text: string, color: string, pos: [number, number, number]) => {
     const cv = document.createElement('canvas');
     cv.width = cv.height = 64;
@@ -166,9 +180,9 @@ function makeAxisGizmo(THREE: any): { scene: any; cam: any } {
     sp.scale.set(0.6, 0.6, 0.6);
     return sp;
   };
-  scene.add(label('X', '#ff6b6b', [1.35, 0, 0]));
-  scene.add(label('Y', '#51cf66', [0, 1.35, 0]));
-  scene.add(label('Z', '#5c9dff', [0, 0, 1.35]));
+  scene.add(label('X', palette.axisLabels[0], [1.35, 0, 0]));
+  scene.add(label('Y', palette.axisLabels[1], [0, 1.35, 0]));
+  scene.add(label('Z', palette.axisLabels[2], [0, 0, 1.35]));
   const cam = new THREE.OrthographicCamera(-1.8, 1.8, 1.8, -1.8, 0.1, 10);
   cam.up.set(0, 0, 1);
   return { scene, cam };
@@ -294,6 +308,39 @@ export default function WorkbenchPanel() {
   // the mate glyph currently selected in the viewport (its glTF extras):
   // drives the mate editor in the edit pane
   const [selectedMate, setSelectedMate] = useState<any>(null);
+  // viewport background: store preference (persisted) resolved against the
+  // app theme. `system` theme tracks the OS media query live.
+  const [bgPref, setBgPref] = useRecoilState(workbenchBackgroundState);
+  const { theme } = useContext(ThemeContext);
+  const [osDark, setOsDark] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (theme !== 'system' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const on = (e: MediaQueryListEvent) => setOsDark(e.matches);
+    mq.addEventListener('change', on);
+    setOsDark(mq.matches);
+    return () => mq.removeEventListener('change', on);
+  }, [theme]);
+  const appIsDark = theme === 'system' ? osDark : isDark(theme);
+  const look: ViewportLook = resolveViewportLook(bgPref.mode, appIsDark);
+  // subsystems (glTF extras.system) hidden by the legend's eye toggles
+  const [hiddenSystems, setHiddenSystems] = useState<Set<string>>(() => new Set());
+  // the part under the cursor, for the 3D-view tooltip (content only; the
+  // tooltip's position is written straight to the DOM per frame, see tipRef)
+  const [hoverInfo, setHoverInfo] = useState<{
+    id: string;
+    system?: string;
+    kind?: string;
+    payload?: string;
+    entity: string | null;
+  } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState('Load a .gltf (truss: pack --out writes packed.gltf)');
   // feedback widget: shown after a tool publishes geometry; the
   // model-independent channel that calibrates the in-band record_feedback
@@ -321,7 +368,7 @@ export default function WorkbenchPanel() {
   // one color per major system (from glTF extras.system/system_color -
   // twins and mosaic segments share their subsystem's color)
   const [legend, setLegend] = useState<
-    Array<{ system: string; color: string; kind?: string; count: number }>
+    Array<{ system: string; color: string; kind?: string; count: number; ids: string[] }>
   >([]);
   // UI-refresh spike: tabs are MODES. The viewport stays visible always;
   // the active mode contributes a side data pane (constraints: the
@@ -781,7 +828,8 @@ export default function WorkbenchPanel() {
           c.camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
           c.camera.up.set(0, 0, 1); // domain worlds are z-up
           c.controls = new OrbitControls(c.camera, c.renderer.domElement);
-          c.gizmo = makeAxisGizmo(THREE); // lower-left world-axis indicator
+          c.palette = c.palette ?? VIEWPORT_PALETTES[c.look ?? 'dark'];
+          c.gizmo = makeAxisGizmo(THREE, c.palette); // lower-left world-axis indicator
           const fit = () => {
             const w = el.clientWidth || 300;
             const h = Math.max(el.clientHeight, 260);
@@ -913,12 +961,118 @@ export default function WorkbenchPanel() {
           (s: any) => (s.userData && s.userData.label) || s.name || 'scene',
         );
         setScenes(labels);
+        setHiddenSystems(new Set()); // a fresh model starts fully visible
+        c.hidden = new Set();
         setStatus(`${name}: ${gltf.scenes.length} configurations`);
         const first = (gltf.scene.userData && gltf.scene.userData.label) || labels[0];
         showScene(first);
       },
       (err: any) => setStatus(`glTF parse failed: ${err}`),
     );
+  }
+
+  /** Apply the current viewport look (clear colour, grid, overlay palette,
+   * axis gizmo) to every lit scene. Idempotent; runs on look/grid change
+   * and on every showScene. Part colours are untouched - they are the
+   * glTF's extras.system_color. */
+  function applyLook() {
+    const c = ctx.current;
+    const THREE = c.THREE;
+    const palette: ViewportPalette = VIEWPORT_PALETTES[(c.look as ViewportLook) ?? 'dark'];
+    const paletteChanged = c.palette !== palette;
+    c.palette = palette;
+    if (!THREE || !c.gltf) {
+      return;
+    }
+    if (paletteChanged && c.renderer) {
+      c.gizmo = makeAxisGizmo(THREE, palette);
+    }
+    for (const scene of c.gltf.scenes) {
+      if (!scene.userData._lit) {
+        continue;
+      }
+      scene.background = new THREE.Color(palette.bg);
+      // ground grid: XY plane (worlds are z-up) under the model's extent,
+      // rebuilt when the palette changes (GridHelper bakes its colours)
+      const old = scene.userData._grid;
+      if (old && (paletteChanged || !c.grid)) {
+        scene.remove(old);
+        old.geometry?.dispose?.();
+        old.material?.dispose?.();
+        scene.userData._grid = null;
+      }
+      if (c.grid && !scene.userData._grid) {
+        const box = scene.userData._box;
+        const size = box ? box.getSize(new THREE.Vector3()).length() || 1 : 10;
+        const grid = new THREE.GridHelper(size * 2, 20, palette.gridCenter, palette.grid);
+        grid.rotation.x = Math.PI / 2; // GridHelper is XZ (y-up) by default
+        if (box) {
+          const ctr = box.getCenter(new THREE.Vector3());
+          grid.position.set(ctr.x, ctr.y, box.min.z);
+        }
+        grid.userData = { envelope: true, _viewer: 'grid' }; // scenery: never picked
+        scene.add(grid);
+        scene.userData._grid = grid;
+      }
+    }
+    if (paletteChanged) {
+      // overlays carry the old palette's colours: redraw the ones that use it
+      rebuildMentionOverlay();
+      clearHover();
+    }
+  }
+
+  /** Show/hide every part of each hidden subsystem (extras.system) in ALL
+   * scenes, so a toggle survives configuration switches. Envelopes and
+   * marker glyphs (no extras.system) are untouched. */
+  function applyVisibility(hidden: Set<string>) {
+    const c = ctx.current;
+    c.hidden = hidden;
+    if (!c.gltf) {
+      return;
+    }
+    for (const scene of c.gltf.scenes) {
+      scene.traverse((o: any) => {
+        const ud = o.userData || {};
+        if (ud.id && ud.system && !ud.envelope) {
+          o.visible = !hidden.has(ud.system);
+        }
+      });
+    }
+  }
+
+  useEffect(() => {
+    ctx.current.look = look;
+    ctx.current.grid = bgPref.grid;
+    applyLook();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [look, bgPref.grid]);
+
+  useEffect(() => {
+    applyVisibility(hiddenSystems);
+    clearHover(); // a hidden part under the cursor must not keep its outline
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenSystems]);
+
+  function toggleSystem(system: string) {
+    setHiddenSystems((prev) => {
+      const next = new Set(prev);
+      if (next.has(system)) {
+        next.delete(system);
+      } else {
+        next.add(system);
+      }
+      return next;
+    });
+  }
+
+  /** Solo = show only this subsystem; solo on the current solo = show all. */
+  function soloSystem(system: string) {
+    setHiddenSystems((prev) => {
+      const others = legend.map((l) => l.system).filter((s) => s !== system);
+      const alreadySolo = !prev.has(system) && others.every((s) => prev.has(s));
+      return alreadySolo ? new Set() : new Set(others);
+    });
   }
 
   function sceneByLabel(label: string) {
@@ -939,10 +1093,15 @@ export default function WorkbenchPanel() {
       const sun = new THREE.DirectionalLight(0xffffff, 2.0);
       sun.position.set(4, -8, 6);
       scene.add(sun);
-      scene.background = new THREE.Color(0x14181e);
       scene.userData._lit = true;
     }
-    const box = new THREE.Box3().setFromObject(scene);
+    // the model's extent, measured once BEFORE any viewer scenery (grid)
+    // joins the scene, so the camera framing and the grid size never chase
+    // each other
+    if (!scene.userData._box) {
+      scene.userData._box = new THREE.Box3().setFromObject(scene);
+    }
+    const box = scene.userData._box;
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3()).length() || 1;
     c.sceneSize = size;
@@ -950,6 +1109,8 @@ export default function WorkbenchPanel() {
     c.camera.position.set(center.x + size * 0.8, center.y - size * 0.8, center.z + size * 0.5);
     c.controls.target.copy(center);
     c.scene = scene;
+    applyLook(); // clear colour / grid follow the viewport look, per scene
+    applyVisibility(c.hidden ?? hiddenSystems); // eye toggles persist across scenes
     setActive(label);
     rebuildOverlay(picks); // re-show highlights for picks made in this scene
     rebuildMentionOverlay(); // reply citations follow the active scene
@@ -961,7 +1122,7 @@ export default function WorkbenchPanel() {
     // members (fold panels, mosaic segments) collapse to ONE legend entry and
     // ONE deployment row instead of N loose parts.
     const compUnit = new Map<string, { id: string; kind?: string }>();
-    const unitMeta = new Map<string, { kind?: string; count: number }>();
+    const unitMeta = new Map<string, { kind?: string; count: number; ids: string[] }>();
     scene.traverse((o: any) => {
       const ud = o.userData || {};
       if (ud.system && ud.system_color && !ud.envelope) {
@@ -974,8 +1135,11 @@ export default function WorkbenchPanel() {
             compUnit.set(ud.id, ud.unit);
           }
         }
-        const meta = unitMeta.get(ud.system) || { count: 0 };
+        const meta = unitMeta.get(ud.system) || { count: 0, ids: [] };
         meta.count += 1;
+        if (ud.id) {
+          meta.ids.push(ud.id);
+        }
         if (ud.unit && ud.unit.kind) {
           meta.kind = ud.unit.kind;
         }
@@ -988,6 +1152,7 @@ export default function WorkbenchPanel() {
         color,
         kind: unitMeta.get(system)?.kind,
         count: unitMeta.get(system)?.count ?? 1,
+        ids: unitMeta.get(system)?.ids ?? [],
       })),
     );
     c.compColor = compColor;
@@ -1439,10 +1604,12 @@ export default function WorkbenchPanel() {
       if (m.entity) {
         const e = (node.userData.entities || []).find((x: any) => x.id === m.entity);
         if (e) {
-          group.add(entityOverlay(THREE, e, c.sceneSize, MENTION));
+          group.add(entityOverlay(THREE, e, c.sceneSize, c.palette.mention));
         }
       } else {
-        group.add(new THREE.Box3Helper(new THREE.Box3().setFromObject(node), MENTION));
+        group.add(
+          new THREE.Box3Helper(new THREE.Box3().setFromObject(node), c.palette.mention),
+        );
       }
     }
     c.scene.add(group);
@@ -1533,7 +1700,14 @@ export default function WorkbenchPanel() {
     const hits = ray
       .intersectObjects(c.scene.children, true)
       // the fairing envelope is scenery: pick THROUGH it to the hardware
-      .filter((h: any) => h.object.userData && h.object.userData.id && !h.object.userData.envelope);
+      .filter(
+        (h: any) =>
+          h.object.userData &&
+          h.object.userData.id &&
+          !h.object.userData.envelope &&
+          // a part hidden by the legend's eye toggle is not pickable either
+          h.object.visible,
+      );
     if (!hits.length) {
       return null;
     }
@@ -1590,6 +1764,10 @@ export default function WorkbenchPanel() {
       c.hoverOverlay.parent.remove(c.hoverOverlay);
     }
     c.hoverOverlay = null;
+    if (c.hoverKey) {
+      c.hoverKey = null;
+      setHoverInfo(null);
+    }
   }
 
   /** Transient HOVER-colored highlight of the feature under the cursor -
@@ -1606,14 +1784,38 @@ export default function WorkbenchPanel() {
     if (!h) {
       return;
     }
+    const hover = c.palette.hover;
     const g = new THREE.Group();
     if (h.entityObj) {
-      g.add(entityOverlay(THREE, h.entityObj, c.sceneSize, HOVER));
+      g.add(entityOverlay(THREE, h.entityObj, c.sceneSize, hover));
     } else {
-      g.add(new THREE.Box3Helper(new THREE.Box3().setFromObject(h.node), HOVER));
+      g.add(new THREE.Box3Helper(new THREE.Box3().setFromObject(h.node), hover));
     }
     c.scene.add(g);
     c.hoverOverlay = g;
+    // name tooltip: content through state only when the hovered feature
+    // changes; position straight to the DOM every frame (no re-render)
+    const ud = h.node.userData || {};
+    if (mountRef.current) {
+      const rect = mountRef.current.getBoundingClientRect();
+      c.tipX = ev.clientX - rect.left + 14;
+      c.tipY = ev.clientY - rect.top + 14;
+      if (tipRef.current) {
+        tipRef.current.style.left = `${c.tipX}px`;
+        tipRef.current.style.top = `${c.tipY}px`;
+      }
+    }
+    const key = `${h.component}|${h.entity ?? ''}`;
+    if (c.hoverKey !== key) {
+      c.hoverKey = key;
+      setHoverInfo({
+        id: h.component,
+        system: ud.system,
+        kind: ud.kind,
+        payload: ud.payload,
+        entity: h.entity,
+      });
+    }
   }
 
   function pick(ev: PointerEvent) {
@@ -2023,27 +2225,124 @@ export default function WorkbenchPanel() {
           </button>
         </div>
       )}
-      <div ref={mountRef} className="min-h-[280px] flex-1 overflow-hidden rounded-md" />
+      <div className="relative flex min-h-[280px] flex-1 flex-col overflow-hidden rounded-md">
+        <div ref={mountRef} className="min-h-0 flex-1" />
+        {hoverInfo && (
+          <div
+            ref={tipRef}
+            data-testid="wb-hover-tip"
+            className="pointer-events-none absolute z-10 max-w-[16rem] rounded border border-border-medium bg-surface-primary px-1.5 py-1 text-xs shadow-md"
+            style={{ left: ctx.current.tipX ?? 0, top: ctx.current.tipY ?? 0 }}
+          >
+            <div className="font-semibold text-text-primary">{hoverInfo.system ?? hoverInfo.id}</div>
+            <div className="font-mono text-[10px] text-text-secondary">
+              {hoverInfo.id}
+              {hoverInfo.entity ? `.${hoverInfo.entity}` : ''}
+            </div>
+            {(hoverInfo.kind || hoverInfo.payload) && (
+              <div className="text-[10px] text-text-tertiary">
+                {[hoverInfo.kind, hoverInfo.payload].filter(Boolean).join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="wb-view-controls">
+        <label className="flex items-center gap-1 text-text-secondary">
+          background
+          <select
+            aria-label="viewport background"
+            value={bgPref.mode}
+            onChange={(e) =>
+              setBgPref({ ...bgPref, mode: e.target.value as WorkbenchBackgroundMode })
+            }
+            className="rounded border border-border-medium bg-surface-primary px-1 py-0.5 text-xs text-text-primary"
+            title="viewport background: follow the app theme (default), or force light / dark / neutral grey - remembered on this browser"
+          >
+            <option value="theme">follow app theme ({appIsDark ? 'dark' : 'light'})</option>
+            <option value="light">light</option>
+            <option value="dark">dark</option>
+            <option value="grey">neutral grey</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          aria-pressed={bgPref.grid}
+          onClick={() => setBgPref({ ...bgPref, grid: !bgPref.grid })}
+          title="ground grid under the model (XY plane at the model's lowest z)"
+          className={
+            'rounded border px-2 py-0.5 ' +
+            (bgPref.grid
+              ? 'border-border-heavy bg-surface-active-alt'
+              : 'border-border-medium hover:bg-surface-hover')
+          }
+        >
+          grid
+        </button>
+        {hiddenSystems.size > 0 && (
+          <button
+            type="button"
+            onClick={() => setHiddenSystems(new Set())}
+            title="show every subsystem again"
+            data-testid="wb-show-all"
+            className="rounded border border-border-medium px-2 py-0.5 hover:bg-surface-hover"
+          >
+            show all ({hiddenSystems.size} hidden)
+          </button>
+        )}
+      </div>
       {legend.length > 0 && (
         <div
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs"
+          className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs"
           data-testid="wb-legend"
-          title="one color per major system; twins and mirror segments share their system's color"
+          title="one color per major system; twins and mirror segments share their system's color. Eye = hide/show; solo = show only this one"
         >
-          {legend.map((l) => (
-            <span key={l.system} className="flex items-center gap-1">
+          {legend.map((l) => {
+            const hidden = hiddenSystems.has(l.system);
+            const idList = l.ids.join(', ');
+            return (
               <span
-                className="inline-block h-2.5 w-2.5 rounded-sm"
-                style={{ background: l.color }}
-              />
-              <span className="text-text-secondary">
-                {l.system}
-                {l.kind && l.count > 1 && (
-                  <span className="text-text-tertiary"> ·{l.count} {l.kind}</span>
-                )}
+                key={l.system}
+                className={
+                  'flex items-center gap-1 rounded border border-border-medium py-0.5 pl-1 pr-0.5 ' +
+                  (hidden ? 'opacity-50' : '')
+                }
+                data-testid="wb-legend-item"
+                title={`${l.system} - ${l.count} part${l.count === 1 ? '' : 's'}${
+                  l.kind ? ` (${l.kind})` : ''
+                }\nids: ${idList}`}
+              >
+                <button
+                  type="button"
+                  aria-label={`${hidden ? 'show' : 'hide'} ${l.system}`}
+                  aria-pressed={!hidden}
+                  onClick={() => toggleSystem(l.system)}
+                  className="rounded p-0.5 text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+                >
+                  {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-sm"
+                  style={{ background: l.color }}
+                />
+                <span className={hidden ? 'text-text-tertiary line-through' : 'text-text-secondary'}>
+                  {l.system}
+                  {l.kind && l.count > 1 && (
+                    <span className="text-text-tertiary"> ·{l.count} {l.kind}</span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`solo ${l.system}`}
+                  onClick={() => soloSystem(l.system)}
+                  title="show only this subsystem (click again to show all)"
+                  className="rounded px-1 text-[10px] text-text-tertiary hover:bg-surface-hover hover:text-text-primary"
+                >
+                  solo
+                </button>
               </span>
-            </span>
-          ))}
+            );
+          })}
         </div>
       )}
       {picks.length > 0 && (
