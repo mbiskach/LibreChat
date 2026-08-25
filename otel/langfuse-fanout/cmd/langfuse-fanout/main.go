@@ -35,6 +35,7 @@ const (
 	defaultTraceCollector = "http://127.0.0.1:4319"
 	centralName           = "central"
 	tenantPrefix          = "/tenant/"
+	centralMediaDisabled  = "central-media-disabled"
 	mediaUploadProxyPath  = "/__langfuse-fanout/media-upload/"
 	otelTracePath         = "/api/public/otel/v1/traces"
 	mediaPath             = "/api/public/media"
@@ -49,6 +50,7 @@ type config struct {
 	publicURL            string
 	metricsSecret        string
 	traceDestinationKeys map[string]bool
+	centralMediaExport   bool
 	central              destination
 	tenants              map[string]string
 	redis                redisConfig
@@ -70,8 +72,9 @@ type destination struct {
 }
 
 type route struct {
-	destination string
-	path        string
+	destination         string
+	path                string
+	disableCentralMedia bool
 }
 
 type uploadDestination struct {
@@ -212,6 +215,7 @@ func loadConfig() (config, error) {
 		publicURL:            publicURL,
 		metricsSecret:        firstNonEmptyEnv("LANGFUSE_FANOUT_METRICS_SECRET", "METRICS_SECRET"),
 		traceDestinationKeys: traceDestinationKeys,
+		centralMediaExport:   !isTrueEnv("LANGFUSE_FANOUT_CENTRAL_MEDIA_EXPORT_DISABLED"),
 		central: destination{
 			name:          centralName,
 			baseURL:       centralBaseURL,
@@ -578,7 +582,10 @@ func (g *gateway) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *gateway) mediaDestinations(route route, tenantAuth string) []destination {
-	destinations := []destination{g.cfg.central}
+	destinations := []destination{}
+	if g.cfg.centralMediaExport && !route.disableCentralMedia {
+		destinations = append(destinations, g.cfg.central)
+	}
 	if route.destination == "" {
 		return destinations
 	}
@@ -651,6 +658,9 @@ func (g *gateway) patchMedia(ctx context.Context, dest destination, path string,
 }
 
 func (g *gateway) putMedia(ctx context.Context, dest uploadDestination, body []byte, originalHeaders http.Header) (int, error) {
+	if err := validateMediaUploadURL(dest.UploadURL); err != nil {
+		return 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, dest.UploadURL, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
@@ -673,7 +683,11 @@ func (g *gateway) putMedia(ctx context.Context, dest uploadDestination, body []b
 			req.Header.Set("x-amz-checksum-sha256", value)
 		}
 	}
-	resp, err := g.doUpstream(req, "media_upload", dest.Name)
+	uploadClient := *g.cfg.client
+	uploadClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := g.doUpstreamWithClient(&uploadClient, req, "media_upload", dest.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -699,8 +713,12 @@ func (g *gateway) doExpect2xx(operation string, destination string, req *http.Re
 }
 
 func (g *gateway) doUpstream(req *http.Request, operation string, destination string) (*http.Response, error) {
+	return g.doUpstreamWithClient(g.cfg.client, req, operation, destination)
+}
+
+func (g *gateway) doUpstreamWithClient(client *http.Client, req *http.Request, operation string, destination string) (*http.Response, error) {
 	startedAt := time.Now()
-	resp, err := g.cfg.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		duration := time.Since(startedAt)
 		if g.metrics != nil {
@@ -990,7 +1008,16 @@ func parseRoute(path string) route {
 	if normalizedDestination == "" {
 		return route{path: path}
 	}
-	return route{destination: normalizedDestination, path: "/" + suffix}
+	disableCentralMedia := false
+	if marker, markerSuffix, ok := strings.Cut(suffix, "/"); ok && marker == centralMediaDisabled {
+		disableCentralMedia = true
+		suffix = markerSuffix
+	}
+	return route{
+		destination:         normalizedDestination,
+		path:                "/" + suffix,
+		disableCentralMedia: disableCentralMedia,
+	}
 }
 
 func readMaybeGzip(r *http.Request) ([]byte, error) {
@@ -1125,6 +1152,17 @@ func isGCSUploadURL(value string) bool {
 	return host == "storage.googleapis.com" || strings.HasSuffix(host, ".storage.googleapis.com")
 }
 
+func validateMediaUploadURL(value string) error {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" {
+		return errors.New("media upload URL must be an absolute HTTPS URL")
+	}
+	if parsed.Scheme != "https" {
+		return errors.New("media upload URL must use HTTPS")
+	}
+	return nil
+}
+
 func isAzureUploadURL(value string) bool {
 	parsed, err := url.Parse(value)
 	if err != nil {
@@ -1157,6 +1195,15 @@ func firstNonEmptyEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func isTrueEnv(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseDurationEnv(key string, fallback time.Duration) time.Duration {
