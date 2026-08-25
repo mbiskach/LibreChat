@@ -27,6 +27,20 @@ export const workbenchBackgroundState = atomWithLocalStorage<WorkbenchBackground
   WORKBENCH_BACKGROUND_DEFAULT,
 );
 
+const BACKGROUND_MODES: ReadonlySet<string> = new Set(['theme', 'light', 'dark', 'grey']);
+
+/**
+ * Shape-check a rehydrated (or otherwise untrusted) preference. localStorage
+ * is user-writable and the atom effect parses any JSON: an unknown mode
+ * would index VIEWPORT_PALETTES to undefined and throw inside the glTF
+ * parse callback. Unknown mode -> 'theme'; non-boolean grid -> false.
+ */
+export function normalizeWorkbenchBackground(v: unknown): WorkbenchBackground {
+  const o = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>;
+  const mode = typeof o.mode === 'string' && BACKGROUND_MODES.has(o.mode) ? o.mode : 'theme';
+  return { mode: mode as WorkbenchBackgroundMode, grid: o.grid === true };
+}
+
 /** The concrete viewport look after resolving `theme` against the app theme. */
 export type ViewportLook = 'light' | 'dark' | 'grey';
 export function resolveViewportLook(
@@ -53,6 +67,9 @@ export type ViewportPalette = {
   hover: number;
   mention: number;
   axisLabels: [string, string, string];
+  /** AxesHelper line colours; omitted = three's defaults (the dark look is
+   * byte-identical to the pre-preference viewer) */
+  axisLines?: [string, string, string];
 };
 export const VIEWPORT_PALETTES: Record<ViewportLook, ViewportPalette> = {
   dark: {
@@ -70,6 +87,7 @@ export const VIEWPORT_PALETTES: Record<ViewportLook, ViewportPalette> = {
     hover: 0x0369a1, // sky-700
     mention: 0xb45309, // amber-700
     axisLabels: ['#c92a2a', '#2b8a3e', '#1c64d1'],
+    axisLines: ['#c92a2a', '#2b8a3e', '#1c64d1'],
   },
   grey: {
     bg: 0x8d9198,
@@ -78,5 +96,6 @@ export const VIEWPORT_PALETTES: Record<ViewportLook, ViewportPalette> = {
     hover: 0x0c4a6e, // sky-900
     mention: 0x78350f, // amber-900
     axisLabels: ['#7f1d1d', '#14532d', '#1e3a8a'],
+    axisLines: ['#7f1d1d', '#14532d', '#1e3a8a'],
   },
 };
