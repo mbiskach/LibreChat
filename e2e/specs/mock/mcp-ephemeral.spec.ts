@@ -23,7 +23,7 @@ const mcpBadge = (page: Page) => page.getByRole('button', { name: new RegExp(MCP
 
 /** Select the MCP server from the composer's ephemeral MCP dropdown. */
 async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
+  await page.getByTestId('mcp-select-button').click();
   const serverItem = page.getByRole('menuitemcheckbox', { name: new RegExp(MCP_SERVER_TITLE) });
   await expect(serverItem).toBeVisible();
   await serverItem.click();

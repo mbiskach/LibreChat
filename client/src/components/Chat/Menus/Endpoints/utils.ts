@@ -233,6 +233,10 @@ export const getDisplayValue = ({
 
   if (selectedValues.endpoint) {
     if (isAgentsEndpoint(selectedValues.endpoint)) {
+      /** agentsMap is undefined until loaded; loaded-and-empty means there is nothing to choose */
+      if (agentsMap && Object.keys(agentsMap).length === 0) {
+        return localize('com_ui_no_agents_available');
+      }
       return localize('com_ui_no_agent_selected');
     }
     const endpoint = mappedEndpoints.find((e) => e.value === selectedValues.endpoint);
