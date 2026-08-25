@@ -66,7 +66,7 @@ function MCPSelectContent() {
     <>
       <Ariakit.MenuProvider store={menuStore}>
         <TooltipAnchor
-          description={placeholderText}
+          description={localize('com_ui_connectors_tooltip')}
           disabled={isOpen}
           render={
             <Ariakit.MenuButton

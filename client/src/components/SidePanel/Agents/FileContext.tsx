@@ -102,6 +102,7 @@ function FileContext({
   ];
 
   const addLabel = localize('com_ui_upload_file_context');
+  const addTooltip = localize('com_ui_add_file_context_tooltip');
   const fileCount = files.size;
 
   const addControl = sharePointEnabled ? (
@@ -111,30 +112,42 @@ function FileContext({
       isOpen={isPopoverActive}
       setIsOpen={setIsPopoverActive}
       trigger={
-        <Ariakit.MenuButton
-          disabled={disabledUploadButton}
-          aria-label={addLabel}
-          className={addButtonClassName}
+        <TooltipAnchor
+          description={addTooltip}
+          side="top"
+          render={
+            <Ariakit.MenuButton
+              disabled={disabledUploadButton}
+              aria-label={addLabel}
+              className={addButtonClassName}
+            />
+          }
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           {localize('com_ui_add')}
-        </Ariakit.MenuButton>
+        </TooltipAnchor>
       }
       items={dropdownItems}
       modal={true}
       unmountOnHide={true}
     />
   ) : (
-    <button
-      type="button"
-      disabled={disabledUploadButton}
-      aria-label={addLabel}
-      className={addButtonClassName}
-      onClick={handleLocalFileClick}
+    <TooltipAnchor
+      description={addTooltip}
+      side="top"
+      render={
+        <button
+          type="button"
+          disabled={disabledUploadButton}
+          aria-label={addLabel}
+          className={addButtonClassName}
+          onClick={handleLocalFileClick}
+        />
+      }
     >
       <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
       {localize('com_ui_add')}
-    </button>
+    </TooltipAnchor>
   );
 
   return (

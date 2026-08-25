@@ -20,7 +20,10 @@ const defaultInterface = getConfigDefaults().interface;
 
 function ModelSelectorContent() {
   const localize = useLocalize();
-  const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
+  const modelSelectorHint = useShortcutHint(
+    'openModelSelector',
+    localize('com_ui_agent_selector_tooltip'),
+  );
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
 
   const {
