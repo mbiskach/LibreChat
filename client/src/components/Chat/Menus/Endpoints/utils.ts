@@ -216,10 +216,12 @@ export const getDisplayValue = ({
       endpoint.agentNames &&
       endpoint.agentNames[selectedValues.model]
     ) {
-      return endpoint.agentNames[selectedValues.model];
+      return localize('com_ui_agent_selected_label', {
+        0: endpoint.agentNames[selectedValues.model],
+      });
     } else if (isAgentsEndpoint(endpoint.value) && agentsMap) {
       const agent = agentsMap[selectedValues.model];
-      return agent?.name || selectedValues.model;
+      return localize('com_ui_agent_selected_label', { 0: agent?.name || selectedValues.model });
     }
 
     if (
@@ -234,6 +236,9 @@ export const getDisplayValue = ({
   }
 
   if (selectedValues.endpoint) {
+    if (isAgentsEndpoint(selectedValues.endpoint)) {
+      return localize('com_ui_no_agent_selected');
+    }
     const endpoint = mappedEndpoints.find((e) => e.value === selectedValues.endpoint);
     return endpoint?.label || localize('com_ui_select_model');
   }
