@@ -4,6 +4,7 @@ import { RecoilRoot, useRecoilState } from 'recoil';
 import {
   VIEWPORT_PALETTES,
   WORKBENCH_BACKGROUND_DEFAULT,
+  normalizeWorkbenchBackground,
   resolveViewportLook,
   workbenchBackgroundState,
 } from '../workbenchStore';
@@ -38,6 +39,53 @@ describe('workbenchBackgroundState', () => {
     localStorage.setItem('workbenchBackground', JSON.stringify({ mode: 'light', grid: true }));
     const { result } = renderHook(() => useRecoilState(workbenchBackgroundState), { wrapper });
     expect(result.current[0]).toEqual({ mode: 'light', grid: true });
+  });
+});
+
+describe('normalizeWorkbenchBackground', () => {
+  test('passes a well-formed preference through unchanged', () => {
+    expect(normalizeWorkbenchBackground({ mode: 'grey', grid: true })).toEqual({
+      mode: 'grey',
+      grid: true,
+    });
+  });
+
+  test('unknown mode falls back to theme; non-boolean grid to false', () => {
+    expect(normalizeWorkbenchBackground({ mode: 'neon', grid: 'yes' })).toEqual({
+      mode: 'theme',
+      grid: false,
+    });
+    expect(normalizeWorkbenchBackground({ mode: 42, grid: 1 })).toEqual({
+      mode: 'theme',
+      grid: false,
+    });
+  });
+
+  test('non-object garbage yields the default', () => {
+    for (const bad of [null, undefined, 'dark', 7, [], true]) {
+      expect(normalizeWorkbenchBackground(bad)).toEqual(WORKBENCH_BACKGROUND_DEFAULT);
+    }
+  });
+
+  test('a normalized mode always indexes a palette', () => {
+    for (const bad of [{ mode: 'x' }, {}, 'junk']) {
+      const { mode } = normalizeWorkbenchBackground(bad);
+      expect(VIEWPORT_PALETTES[resolveViewportLook(mode, true)]).toBeDefined();
+    }
+  });
+
+  test('rehydrating corrupt localStorage JSON still normalizes to a safe value', () => {
+    localStorage.setItem('workbenchBackground', JSON.stringify({ mode: 'neon', grid: 'yes' }));
+    const { result } = renderHook(() => useRecoilState(workbenchBackgroundState), { wrapper });
+    expect(normalizeWorkbenchBackground(result.current[0])).toEqual({
+      mode: 'theme',
+      grid: false,
+    });
+  });
+
+  test('the dark palette leaves the axis lines at three.js defaults (unchanged look)', () => {
+    expect(VIEWPORT_PALETTES.dark.axisLines).toBeUndefined();
+    expect(VIEWPORT_PALETTES.light.axisLines).toHaveLength(3);
   });
 });
 

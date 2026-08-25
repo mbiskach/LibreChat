@@ -23,6 +23,7 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { sideChannelBase, sideChannelFetch } from './sideChannel';
 import {
   VIEWPORT_PALETTES,
+  normalizeWorkbenchBackground,
   resolveViewportLook,
   workbenchBackgroundState,
 } from './workbenchStore';
@@ -158,9 +159,11 @@ const INT_DIMS = new Set(['rings', 'segments', 'n_sides']);
 function makeAxisGizmo(THREE: any, palette: ViewportPalette): { scene: any; cam: any } {
   const scene = new THREE.Scene();
   const axes = new THREE.AxesHelper(1);
-  // the label colours double as the axis-line colours so both read on the
-  // current background (the default red/green/blue lines wash out on light)
-  axes.setColors(palette.axisLabels[0], palette.axisLabels[1], palette.axisLabels[2]);
+  if (palette.axisLines) {
+    // pale looks darken the axis lines too (three's default pure R/G/B
+    // washes out on a light clear colour); the dark look keeps the defaults
+    axes.setColors(...palette.axisLines);
+  }
   scene.add(axes);
   const label = (text: string, color: string, pos: [number, number, number]) => {
     const cv = document.createElement('canvas');
@@ -310,7 +313,8 @@ export default function WorkbenchPanel() {
   const [selectedMate, setSelectedMate] = useState<any>(null);
   // viewport background: store preference (persisted) resolved against the
   // app theme. `system` theme tracks the OS media query live.
-  const [bgPref, setBgPref] = useRecoilState(workbenchBackgroundState);
+  const [bgPrefRaw, setBgPref] = useRecoilState(workbenchBackgroundState);
+  const bgPref = normalizeWorkbenchBackground(bgPrefRaw); // localStorage is untrusted
   const { theme } = useContext(ThemeContext);
   const [osDark, setOsDark] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -985,6 +989,14 @@ export default function WorkbenchPanel() {
       return;
     }
     if (paletteChanged && c.renderer) {
+      if (c.gizmo) {
+        // the label sprites own canvas textures: free them with the old gizmo
+        c.gizmo.scene.traverse((o: any) => {
+          o.material?.map?.dispose?.();
+          o.material?.dispose?.();
+          o.geometry?.dispose?.();
+        });
+      }
       c.gizmo = makeAxisGizmo(THREE, palette);
     }
     for (const scene of c.gltf.scenes) {
@@ -1001,18 +1013,21 @@ export default function WorkbenchPanel() {
         old.material?.dispose?.();
         scene.userData._grid = null;
       }
-      if (c.grid && !scene.userData._grid) {
-        const box = scene.userData._box;
-        const size = box ? box.getSize(new THREE.Vector3()).length() || 1 : 10;
-        const grid = new THREE.GridHelper(size * 2, 20, palette.gridCenter, palette.grid);
-        grid.rotation.x = Math.PI / 2; // GridHelper is XZ (y-up) by default
-        if (box) {
-          const ctr = box.getCenter(new THREE.Vector3());
-          grid.position.set(ctr.x, ctr.y, box.min.z);
+      if (c.grid) {
+        // sized and placed from the model's CURRENT pose (hardware only -
+        // the grid itself is excluded), re-placed on every apply
+        const box = modelBox(THREE, scene);
+        const size = box.getSize(new THREE.Vector3()).length() || 1;
+        let grid = scene.userData._grid;
+        if (!grid) {
+          grid = new THREE.GridHelper(size * 2, 20, palette.gridCenter, palette.grid);
+          grid.rotation.x = Math.PI / 2; // GridHelper is XZ (y-up) by default
+          grid.userData = { envelope: true, _viewer: 'grid' }; // scenery: never picked
+          scene.add(grid);
+          scene.userData._grid = grid;
         }
-        grid.userData = { envelope: true, _viewer: 'grid' }; // scenery: never picked
-        scene.add(grid);
-        scene.userData._grid = grid;
+        const ctr = box.getCenter(new THREE.Vector3());
+        grid.position.set(ctr.x, ctr.y, box.min.z);
       }
     }
     if (paletteChanged) {
@@ -1020,6 +1035,19 @@ export default function WorkbenchPanel() {
       rebuildMentionOverlay();
       clearHover();
     }
+  }
+
+  /** World-space box of the MODEL in its current pose: every object except
+   * viewer scenery (the grid, tagged userData._viewer). Same result as
+   * main's Box3.setFromObject(scene) whenever no scenery is present. */
+  function modelBox(THREE: any, scene: any): any {
+    const box = new THREE.Box3();
+    for (const child of scene.children) {
+      if (!child.userData || !child.userData._viewer) {
+        box.expandByObject(child);
+      }
+    }
+    return box;
   }
 
   /** Show/hide every part of each hidden subsystem (extras.system) in ALL
@@ -1095,13 +1123,9 @@ export default function WorkbenchPanel() {
       scene.add(sun);
       scene.userData._lit = true;
     }
-    // the model's extent, measured once BEFORE any viewer scenery (grid)
-    // joins the scene, so the camera framing and the grid size never chase
-    // each other
-    if (!scene.userData._box) {
-      scene.userData._box = new THREE.Box3().setFromObject(scene);
-    }
-    const box = scene.userData._box;
+    // framed from the model's current pose on every show (as before the
+    // background preference existed); the grid is excluded from the box
+    const box = modelBox(THREE, scene);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3()).length() || 1;
     c.sceneSize = size;
@@ -1758,13 +1782,16 @@ export default function WorkbenchPanel() {
     };
   }
 
-  function clearHover() {
+  function clearHover(keepTip = false) {
     const c = ctx.current;
     if (c.hoverOverlay && c.hoverOverlay.parent) {
       c.hoverOverlay.parent.remove(c.hoverOverlay);
     }
     c.hoverOverlay = null;
-    if (c.hoverKey) {
+    // the tooltip is React state: write it ONLY when the hovered feature
+    // actually goes away. keepTip = showHover is about to redraw and will
+    // compare keys itself, so a same-feature frame costs no state write.
+    if (!keepTip && c.hoverKey) {
       c.hoverKey = null;
       setHoverInfo(null);
     }
@@ -1776,12 +1803,14 @@ export default function WorkbenchPanel() {
   function showHover(ev: PointerEvent) {
     const c = ctx.current;
     const THREE = c.THREE;
-    clearHover();
+    clearHover(true); // overlay only; the tooltip key is settled below
     if (!c.scene) {
+      clearHover();
       return;
     }
     const h = resolveHit(ev);
     if (!h) {
+      clearHover(); // nothing under the cursor: drop the tooltip too
       return;
     }
     const hover = c.palette.hover;
@@ -2269,7 +2298,7 @@ export default function WorkbenchPanel() {
           type="button"
           aria-pressed={bgPref.grid}
           onClick={() => setBgPref({ ...bgPref, grid: !bgPref.grid })}
-          title="ground grid under the model (XY plane at the model's lowest z)"
+          title="ground grid under the model (XY plane at the model's lowest z in the shown configuration)"
           className={
             'rounded border px-2 py-0.5 ' +
             (bgPref.grid
